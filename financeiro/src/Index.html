@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <?!= include('CSS'); ?>
+</head>
+<body>
+
+  <!-- ============================ TELA DE LOGIN ============================ -->
+  <div id="tela-login" class="tela-login oculto">
+    <div class="cartao-login">
+      <div class="logo">💰</div>
+      <h1>Controle Financeiro</h1>
+      <p class="subtitulo" id="login-subtitulo">Entre com sua conta</p>
+
+      <div id="alerta-login" class="alerta oculto"></div>
+
+      <!-- Formulário de login -->
+      <form id="form-login" class="oculto" onsubmit="fazerLogin(event)">
+        <label>E-mail</label>
+        <input type="email" id="login-email" required autocomplete="username">
+        <label>Senha</label>
+        <input type="password" id="login-senha" required autocomplete="current-password">
+        <button type="submit" class="btn btn-primario btn-largo" id="btn-login">Entrar</button>
+      </form>
+
+      <!-- Formulário de configuração inicial (primeiro acesso) -->
+      <form id="form-setup" class="oculto" onsubmit="fazerSetup(event)">
+        <p class="aviso-setup">Primeiro acesso: crie a conta do administrador.</p>
+        <label>Seu nome</label>
+        <input type="text" id="setup-nome" required>
+        <label>E-mail</label>
+        <input type="email" id="setup-email" required>
+        <label>Senha (mínimo 6 caracteres)</label>
+        <input type="password" id="setup-senha" required minlength="6">
+        <label>Confirmar senha</label>
+        <input type="password" id="setup-senha2" required minlength="6">
+        <button type="submit" class="btn btn-primario btn-largo" id="btn-setup">Criar administrador</button>
+      </form>
+
+      <div id="login-carregando" class="carregando">Carregando…</div>
+    </div>
+  </div>
+
+  <!-- ============================== APLICATIVO ============================= -->
+  <div id="app" class="app oculto">
+
+    <!-- Barra lateral -->
+    <nav class="sidebar" id="sidebar">
+      <div class="sidebar-topo">
+        <span class="logo-pequeno">💰</span>
+        <span class="sidebar-titulo">Financeiro</span>
+      </div>
+      <a class="nav-item ativo" data-view="dashboard" onclick="trocarView('dashboard')">📊 Painel</a>
+      <a class="nav-item" data-view="lancamentos" onclick="trocarView('lancamentos')">🧾 Lançamentos</a>
+      <a class="nav-item" data-view="categorias" onclick="trocarView('categorias')">🏷️ Categorias</a>
+      <a class="nav-item" data-view="relatorio" onclick="trocarView('relatorio')">📈 Relatório anual</a>
+      <a class="nav-item oculto" data-view="usuarios" id="nav-usuarios" onclick="trocarView('usuarios')">👥 Usuários</a>
+      <a class="nav-item" data-view="conta" onclick="trocarView('conta')">⚙️ Minha conta</a>
+      <div class="sidebar-rodape">
+        <div class="usuario-info">
+          <div class="usuario-nome" id="usuario-nome"></div>
+          <div class="usuario-email" id="usuario-email"></div>
+        </div>
+        <button class="btn btn-texto" onclick="fazerLogout()">Sair</button>
+      </div>
+    </nav>
+
+    <!-- Conteúdo -->
+    <main class="conteudo">
+      <header class="topo-mobile">
+        <button class="btn-menu" onclick="alternarMenu()">☰</button>
+        <span>Controle Financeiro</span>
+      </header>
+
+      <div id="alerta-app" class="alerta alerta-flutuante oculto"></div>
+
+      <!-- ---------- PAINEL ---------- -->
+      <section id="view-dashboard" class="view">
+        <div class="cabecalho-view">
+          <h2>Painel</h2>
+          <div class="seletor-mes">
+            <select id="dash-mes" onchange="carregarDashboard()"></select>
+            <select id="dash-ano" onchange="carregarDashboard()"></select>
+          </div>
+        </div>
+
+        <div class="cartoes-resumo">
+          <div class="cartao resumo receita">
+            <span class="resumo-rotulo">Receitas do mês</span>
+            <span class="resumo-valor" id="dash-receitas">R$ 0,00</span>
+          </div>
+          <div class="cartao resumo despesa">
+            <span class="resumo-rotulo">Despesas do mês</span>
+            <span class="resumo-valor" id="dash-despesas">R$ 0,00</span>
+          </div>
+          <div class="cartao resumo saldo">
+            <span class="resumo-rotulo">Saldo do mês</span>
+            <span class="resumo-valor" id="dash-saldo-mes">R$ 0,00</span>
+          </div>
+          <div class="cartao resumo geral">
+            <span class="resumo-rotulo">Saldo geral (pago)</span>
+            <span class="resumo-valor" id="dash-saldo-geral">R$ 0,00</span>
+          </div>
+        </div>
+
+        <div class="linha-graficos">
+          <div class="cartao grafico-box">
+            <h3>Despesas por categoria</h3>
+            <div id="grafico-pizza" class="grafico"></div>
+            <div id="grafico-pizza-vazio" class="vazio oculto">Sem despesas neste mês.</div>
+          </div>
+          <div class="cartao grafico-box">
+            <h3>Receitas × Despesas (6 meses)</h3>
+            <div id="grafico-colunas" class="grafico"></div>
+          </div>
+        </div>
+
+        <div class="cartao">
+          <h3>Últimos lançamentos do mês</h3>
+          <div class="tabela-scroll">
+            <table class="tabela">
+              <thead>
+                <tr><th>Data</th><th>Descrição</th><th>Categoria</th><th>Status</th><th class="num">Valor</th></tr>
+              </thead>
+              <tbody id="dash-ultimos"></tbody>
+            </table>
+          </div>
+          <div id="dash-ultimos-vazio" class="vazio oculto">Nenhum lançamento neste mês.</div>
+        </div>
+      </section>
+
+      <!-- ---------- LANÇAMENTOS ---------- -->
+      <section id="view-lancamentos" class="view oculto">
+        <div class="cabecalho-view">
+          <h2>Lançamentos</h2>
+          <div class="acoes-view">
+            <button class="btn btn-secundario" onclick="exportarCSV()">⬇️ Exportar CSV</button>
+            <button class="btn btn-primario" onclick="abrirModalTransacao()">＋ Novo lançamento</button>
+          </div>
+        </div>
+
+        <div class="cartao filtros">
+          <select id="filtro-mes" onchange="carregarTransacoes()"></select>
+          <select id="filtro-ano" onchange="carregarTransacoes()"></select>
+          <select id="filtro-tipo" onchange="carregarTransacoes()">
+            <option value="">Todos os tipos</option>
+            <option value="receita">Receitas</option>
+            <option value="despesa">Despesas</option>
+          </select>
+          <select id="filtro-categoria" onchange="carregarTransacoes()">
+            <option value="">Todas as categorias</option>
+          </select>
+          <select id="filtro-status" onchange="carregarTransacoes()">
+            <option value="">Todos os status</option>
+            <option value="pago">Pago</option>
+            <option value="pendente">Pendente</option>
+          </select>
+          <input type="search" id="filtro-busca" placeholder="Buscar descrição…" oninput="filtrarComAtraso()">
+        </div>
+
+        <div class="cartao">
+          <div class="totais-filtro" id="totais-filtro"></div>
+          <div class="tabela-scroll">
+            <table class="tabela">
+              <thead>
+                <tr><th>Data</th><th>Descrição</th><th>Categoria</th><th>Pagamento</th><th>Status</th><th class="num">Valor</th><th></th></tr>
+              </thead>
+              <tbody id="lista-transacoes"></tbody>
+            </table>
+          </div>
+          <div id="transacoes-vazio" class="vazio oculto">Nenhum lançamento encontrado.</div>
+        </div>
+      </section>
+
+      <!-- ---------- CATEGORIAS ---------- -->
+      <section id="view-categorias" class="view oculto">
+        <div class="cabecalho-view">
+          <h2>Categorias</h2>
+          <button class="btn btn-primario" onclick="abrirModalCategoria()">＋ Nova categoria</button>
+        </div>
+        <div class="linha-categorias">
+          <div class="cartao">
+            <h3 class="titulo-receita">Receitas</h3>
+            <ul class="lista-categorias" id="lista-cat-receita"></ul>
+          </div>
+          <div class="cartao">
+            <h3 class="titulo-despesa">Despesas</h3>
+            <ul class="lista-categorias" id="lista-cat-despesa"></ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------- RELATÓRIO ANUAL ---------- -->
+      <section id="view-relatorio" class="view oculto">
+        <div class="cabecalho-view">
+          <h2>Relatório anual</h2>
+          <select id="rel-ano" onchange="carregarRelatorio()"></select>
+        </div>
+        <div class="cartao grafico-box">
+          <h3>Evolução mensal</h3>
+          <div id="grafico-anual" class="grafico grafico-grande"></div>
+        </div>
+        <div class="cartao">
+          <h3>Totais por mês</h3>
+          <div class="tabela-scroll">
+            <table class="tabela">
+              <thead><tr><th>Mês</th><th class="num">Receitas</th><th class="num">Despesas</th><th class="num">Saldo</th></tr></thead>
+              <tbody id="rel-meses"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="cartao">
+          <h3>Total movimentado por categoria</h3>
+          <div class="tabela-scroll">
+            <table class="tabela">
+              <thead><tr><th>Categoria</th><th>Tipo</th><th class="num">Total</th></tr></thead>
+              <tbody id="rel-categorias"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------- USUÁRIOS (ADMIN) ---------- -->
+      <section id="view-usuarios" class="view oculto">
+        <div class="cabecalho-view">
+          <h2>Usuários</h2>
+          <button class="btn btn-primario" onclick="abrirModalUsuario()">＋ Novo usuário</button>
+        </div>
+        <p class="nota">Cada usuário vê somente os próprios lançamentos e categorias.
+          Usuários <b>bloqueados</b> não conseguem entrar no sistema.</p>
+        <div class="cartao">
+          <div class="tabela-scroll">
+            <table class="tabela">
+              <thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Status</th><th></th></tr></thead>
+              <tbody id="lista-usuarios"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------- MINHA CONTA ---------- -->
+      <section id="view-conta" class="view oculto">
+        <div class="cabecalho-view"><h2>Minha conta</h2></div>
+        <div class="cartao cartao-estreito">
+          <h3>Alterar senha</h3>
+          <form onsubmit="alterarSenha(event)">
+            <label>Senha atual</label>
+            <input type="password" id="conta-senha-atual" required autocomplete="current-password">
+            <label>Nova senha (mínimo 6 caracteres)</label>
+            <input type="password" id="conta-senha-nova" required minlength="6" autocomplete="new-password">
+            <label>Confirmar nova senha</label>
+            <input type="password" id="conta-senha-nova2" required minlength="6" autocomplete="new-password">
+            <button type="submit" class="btn btn-primario">Salvar nova senha</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ========================= MODAL: LANÇAMENTO ========================= -->
+  <div id="modal-transacao" class="modal-fundo oculto" onclick="fecharModalPorFundo(event, 'modal-transacao')">
+    <div class="modal">
+      <h3 id="modal-transacao-titulo">Novo lançamento</h3>
+      <form onsubmit="salvarTransacao(event)">
+        <input type="hidden" id="tr-id">
+        <div class="grupo-radio">
+          <label class="radio radio-receita">
+            <input type="radio" name="tr-tipo" value="receita" onchange="aoTrocarTipoTransacao()"> Receita
+          </label>
+          <label class="radio radio-despesa">
+            <input type="radio" name="tr-tipo" value="despesa" checked onchange="aoTrocarTipoTransacao()"> Despesa
+          </label>
+        </div>
+        <label>Descrição</label>
+        <input type="text" id="tr-descricao" required maxlength="120">
+        <div class="linha-2">
+          <div>
+            <label>Valor (R$)</label>
+            <input type="number" id="tr-valor" required min="0.01" step="0.01" inputmode="decimal">
+          </div>
+          <div>
+            <label>Data</label>
+            <input type="date" id="tr-data" required>
+          </div>
+        </div>
+        <label>Categoria</label>
+        <select id="tr-categoria" required></select>
+        <div class="linha-2">
+          <div>
+            <label>Forma de pagamento</label>
+            <select id="tr-pagamento">
+              <option value="">—</option>
+              <option>Dinheiro</option>
+              <option>Pix</option>
+              <option>Cartão de débito</option>
+              <option>Cartão de crédito</option>
+              <option>Boleto</option>
+              <option>Transferência</option>
+            </select>
+          </div>
+          <div>
+            <label>Status</label>
+            <select id="tr-status">
+              <option value="pago">Pago</option>
+              <option value="pendente">Pendente</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-acoes">
+          <button type="button" class="btn btn-texto" onclick="fecharModal('modal-transacao')">Cancelar</button>
+          <button type="submit" class="btn btn-primario" id="btn-salvar-transacao">Salvar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================= MODAL: CATEGORIA ========================== -->
+  <div id="modal-categoria" class="modal-fundo oculto" onclick="fecharModalPorFundo(event, 'modal-categoria')">
+    <div class="modal">
+      <h3 id="modal-categoria-titulo">Nova categoria</h3>
+      <form onsubmit="salvarCategoria(event)">
+        <input type="hidden" id="cat-id">
+        <div class="grupo-radio">
+          <label class="radio radio-receita"><input type="radio" name="cat-tipo" value="receita"> Receita</label>
+          <label class="radio radio-despesa"><input type="radio" name="cat-tipo" value="despesa" checked> Despesa</label>
+        </div>
+        <label>Nome</label>
+        <input type="text" id="cat-nome" required maxlength="40">
+        <label>Cor</label>
+        <input type="color" id="cat-cor" value="#607d8b">
+        <div class="modal-acoes">
+          <button type="button" class="btn btn-texto" onclick="fecharModal('modal-categoria')">Cancelar</button>
+          <button type="submit" class="btn btn-primario" id="btn-salvar-categoria">Salvar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================== MODAL: USUÁRIO =========================== -->
+  <div id="modal-usuario" class="modal-fundo oculto" onclick="fecharModalPorFundo(event, 'modal-usuario')">
+    <div class="modal">
+      <h3>Novo usuário</h3>
+      <form onsubmit="salvarUsuario(event)">
+        <label>Nome</label>
+        <input type="text" id="usr-nome" required>
+        <label>E-mail</label>
+        <input type="email" id="usr-email" required>
+        <label>Senha temporária (mínimo 6 caracteres)</label>
+        <input type="text" id="usr-senha" required minlength="6">
+        <label>Perfil</label>
+        <select id="usr-perfil">
+          <option value="usuario">Usuário</option>
+          <option value="admin">Administrador</option>
+        </select>
+        <p class="nota">Informe a senha temporária ao usuário e oriente-o a trocá-la em “Minha conta”.</p>
+        <div class="modal-acoes">
+          <button type="button" class="btn btn-texto" onclick="fecharModal('modal-usuario')">Cancelar</button>
+          <button type="submit" class="btn btn-primario" id="btn-salvar-usuario">Criar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================== MODAL: REDEFINIR SENHA ======================= -->
+  <div id="modal-redefinir" class="modal-fundo oculto" onclick="fecharModalPorFundo(event, 'modal-redefinir')">
+    <div class="modal">
+      <h3>Redefinir senha</h3>
+      <form onsubmit="redefinirSenha(event)">
+        <input type="hidden" id="red-email">
+        <p id="red-descricao" class="nota"></p>
+        <label>Nova senha temporária (mínimo 6 caracteres)</label>
+        <input type="text" id="red-senha" required minlength="6">
+        <div class="modal-acoes">
+          <button type="button" class="btn btn-texto" onclick="fecharModal('modal-redefinir')">Cancelar</button>
+          <button type="submit" class="btn btn-primario" id="btn-redefinir">Redefinir</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="https://www.gstatic.com/charts/loader.js"></script>
+  <?!= include('JS'); ?>
+</body>
+</html>

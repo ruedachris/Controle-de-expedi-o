@@ -1,0 +1,804 @@
+<script>
+  /* =====================================================================
+     Controle Financeiro - lógica do cliente
+     ===================================================================== */
+
+  var estado = {
+    token: localStorage.getItem('cf_token') || '',
+    usuario: null,
+    categorias: [],
+    transacoes: [],
+    viewAtual: 'dashboard',
+    chartsProntos: false
+  };
+
+  var MESES_NOMES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+    'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+
+  // ------------------------------------------------------------------
+  // Utilitários
+  // ------------------------------------------------------------------
+
+  function $(id) { return document.getElementById(id); }
+
+  function gs(fn) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return new Promise(function (resolve, reject) {
+      var runner = google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(reject);
+      runner[fn].apply(runner, args);
+    });
+  }
+
+  function moeda(v) {
+    return (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  }
+
+  function dataBR(iso) {
+    if (!iso || iso.length < 10) return iso || '';
+    return iso.substring(8, 10) + '/' + iso.substring(5, 7) + '/' + iso.substring(0, 4);
+  }
+
+  function escapar(s) {
+    var div = document.createElement('div');
+    div.textContent = s == null ? '' : String(s);
+    return div.innerHTML;
+  }
+
+  var alertaTimer = null;
+  function avisar(mensagem, tipo) {
+    var el = $('alerta-app');
+    el.textContent = mensagem;
+    el.className = 'alerta alerta-flutuante ' + (tipo || 'sucesso');
+    clearTimeout(alertaTimer);
+    alertaTimer = setTimeout(function () { el.classList.add('oculto'); }, 4200);
+  }
+
+  function tratarErro(err) {
+    var msg = (err && err.message) ? err.message : String(err);
+    msg = msg.replace(/^Error:\s*/, '');
+    if (msg.indexOf('SESSAO_EXPIRADA') === 0 || msg.indexOf('ACESSO_BLOQUEADO') === 0) {
+      sairLocal(msg.split(':').slice(1).join(':').trim() || 'Sessão expirada. Entre novamente.');
+      return;
+    }
+    avisar(msg, 'erro');
+  }
+
+  function botaoOcupado(id, ocupado, textoOcupado) {
+    var btn = $(id);
+    if (!btn) return;
+    if (ocupado) {
+      btn.dataset.txt = btn.textContent;
+      btn.textContent = textoOcupado || 'Salvando…';
+      btn.disabled = true;
+    } else {
+      btn.textContent = btn.dataset.txt || btn.textContent;
+      btn.disabled = false;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Inicialização
+  // ------------------------------------------------------------------
+
+  try {
+    google.charts.load('current', { packages: ['corechart'], language: 'pt-BR' });
+    google.charts.setOnLoadCallback(function () { estado.chartsProntos = true; });
+  } catch (e) { /* gráficos indisponíveis; o restante do app funciona */ }
+
+  window.addEventListener('load', iniciar);
+
+  function iniciar() {
+    if (estado.token) {
+      gs('api_getSessao', estado.token)
+        .then(function (sessao) {
+          estado.usuario = sessao.usuario;
+          estado.categorias = sessao.categorias;
+          entrarNoApp();
+        })
+        .catch(function () {
+          estado.token = '';
+          localStorage.removeItem('cf_token');
+          prepararLogin();
+        });
+    } else {
+      prepararLogin();
+    }
+  }
+
+  function prepararLogin() {
+    $('tela-login').classList.remove('oculto');
+    $('app').classList.add('oculto');
+    gs('api_infoApp')
+      .then(function (info) {
+        $('login-carregando').classList.add('oculto');
+        if (info.precisaSetup) {
+          $('login-subtitulo').textContent = 'Configuração inicial';
+          $('form-setup').classList.remove('oculto');
+        } else {
+          $('form-login').classList.remove('oculto');
+        }
+      })
+      .catch(function (err) {
+        $('login-carregando').textContent = 'Erro ao carregar: ' + ((err && err.message) || err);
+      });
+  }
+
+  function alertaLogin(mensagem, tipo) {
+    var el = $('alerta-login');
+    if (!mensagem) { el.classList.add('oculto'); return; }
+    el.textContent = mensagem;
+    el.className = 'alerta ' + (tipo || 'erro');
+  }
+
+  // ------------------------------------------------------------------
+  // Autenticação
+  // ------------------------------------------------------------------
+
+  function fazerSetup(ev) {
+    ev.preventDefault();
+    if ($('setup-senha').value !== $('setup-senha2').value) {
+      alertaLogin('As senhas não conferem.', 'erro');
+      return;
+    }
+    alertaLogin('');
+    botaoOcupado('btn-setup', true, 'Criando…');
+    gs('api_setupInicial', $('setup-nome').value, $('setup-email').value, $('setup-senha').value)
+      .then(aoAutenticar)
+      .catch(function (err) {
+        botaoOcupado('btn-setup', false);
+        alertaLogin((err && err.message || err).replace(/^Error:\s*/, ''), 'erro');
+      });
+  }
+
+  function fazerLogin(ev) {
+    ev.preventDefault();
+    alertaLogin('');
+    botaoOcupado('btn-login', true, 'Entrando…');
+    gs('api_login', $('login-email').value, $('login-senha').value)
+      .then(aoAutenticar)
+      .catch(function (err) {
+        botaoOcupado('btn-login', false);
+        alertaLogin((err && err.message || err).replace(/^Error:\s*/, ''), 'erro');
+      });
+  }
+
+  function aoAutenticar(resposta) {
+    estado.token = resposta.token;
+    estado.usuario = resposta.usuario;
+    localStorage.setItem('cf_token', resposta.token);
+    gs('api_listarCategorias', estado.token)
+      .then(function (cats) {
+        estado.categorias = cats;
+        entrarNoApp();
+      })
+      .catch(tratarErro);
+  }
+
+  function fazerLogout() {
+    var token = estado.token;
+    sairLocal();
+    if (token) gs('api_logout', token).catch(function () {});
+  }
+
+  function sairLocal(mensagem) {
+    estado.token = '';
+    estado.usuario = null;
+    localStorage.removeItem('cf_token');
+    $('app').classList.add('oculto');
+    $('tela-login').classList.remove('oculto');
+    $('form-login').classList.remove('oculto');
+    $('form-setup').classList.add('oculto');
+    $('login-carregando').classList.add('oculto');
+    $('btn-login') && botaoOcupado('btn-login', false);
+    $('login-senha').value = '';
+    if (mensagem) alertaLogin(mensagem, 'erro');
+  }
+
+  function entrarNoApp() {
+    $('tela-login').classList.add('oculto');
+    $('app').classList.remove('oculto');
+    $('usuario-nome').textContent = estado.usuario.nome;
+    $('usuario-email').textContent = estado.usuario.email;
+    if (estado.usuario.perfil === 'admin') $('nav-usuarios').classList.remove('oculto');
+
+    montarSeletoresDeData();
+    trocarView('dashboard');
+  }
+
+  // ------------------------------------------------------------------
+  // Navegação
+  // ------------------------------------------------------------------
+
+  function trocarView(view) {
+    estado.viewAtual = view;
+    document.querySelectorAll('.view').forEach(function (el) { el.classList.add('oculto'); });
+    $('view-' + view).classList.remove('oculto');
+    document.querySelectorAll('.nav-item').forEach(function (el) {
+      el.classList.toggle('ativo', el.dataset.view === view);
+    });
+    $('sidebar').classList.remove('aberta');
+
+    if (view === 'dashboard') carregarDashboard();
+    if (view === 'lancamentos') { atualizarFiltroCategorias(); carregarTransacoes(); }
+    if (view === 'categorias') renderizarCategorias();
+    if (view === 'relatorio') carregarRelatorio();
+    if (view === 'usuarios') carregarUsuarios();
+  }
+
+  function alternarMenu() {
+    $('sidebar').classList.toggle('aberta');
+  }
+
+  function montarSeletoresDeData() {
+    var hoje = new Date();
+    var anoAtual = hoje.getFullYear();
+
+    ['dash-mes', 'filtro-mes'].forEach(function (id) {
+      var sel = $(id);
+      sel.innerHTML = '';
+      if (id === 'filtro-mes') sel.add(new Option('Todos os meses', ''));
+      MESES_NOMES.forEach(function (nome, i) { sel.add(new Option(nome, i + 1)); });
+      sel.value = hoje.getMonth() + 1;
+    });
+
+    ['dash-ano', 'filtro-ano', 'rel-ano'].forEach(function (id) {
+      var sel = $(id);
+      sel.innerHTML = '';
+      for (var a = anoAtual + 1; a >= anoAtual - 6; a--) sel.add(new Option(a, a));
+      sel.value = anoAtual;
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Dashboard
+  // ------------------------------------------------------------------
+
+  function carregarDashboard() {
+    gs('api_dashboard', estado.token, $('dash-ano').value, $('dash-mes').value)
+      .then(renderizarDashboard)
+      .catch(tratarErro);
+  }
+
+  function renderizarDashboard(d) {
+    $('dash-receitas').textContent = moeda(d.receitas);
+    $('dash-despesas').textContent = moeda(d.despesas);
+    $('dash-saldo-mes').textContent = moeda(d.saldoMes);
+    $('dash-saldo-mes').className = 'resumo-valor ' + (d.saldoMes >= 0 ? 'valor-positivo' : 'valor-negativo');
+    $('dash-saldo-geral').textContent = moeda(d.saldoGeral);
+    $('dash-saldo-geral').className = 'resumo-valor ' + (d.saldoGeral >= 0 ? 'valor-positivo' : 'valor-negativo');
+
+    // Últimos lançamentos
+    var tbody = $('dash-ultimos');
+    tbody.innerHTML = '';
+    d.ultimosLancamentos.forEach(function (t) {
+      var tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td>' + dataBR(t.data) + '</td>' +
+        '<td>' + escapar(t.descricao) + '</td>' +
+        '<td><span class="ponto-cor" style="background:' + escapar(t.cor) + '"></span>' + escapar(t.categoria) + '</td>' +
+        '<td><span class="selo ' + t.status + '">' + t.status + '</span></td>' +
+        '<td class="num ' + (t.tipo === 'receita' ? 'valor-positivo' : 'valor-negativo') + '">' +
+          (t.tipo === 'receita' ? '+' : '−') + ' ' + moeda(t.valor) + '</td>';
+      tbody.appendChild(tr);
+    });
+    $('dash-ultimos-vazio').classList.toggle('oculto', d.ultimosLancamentos.length > 0);
+
+    desenharGraficoPizza(d.despesasPorCategoria);
+    desenharGraficoColunas(d.evolucao);
+  }
+
+  function desenharGraficoPizza(dados) {
+    var vazio = !dados || dados.length === 0;
+    $('grafico-pizza-vazio').classList.toggle('oculto', !vazio);
+    $('grafico-pizza').classList.toggle('oculto', vazio);
+    if (vazio || !estado.chartsProntos) return;
+
+    var tabela = new google.visualization.DataTable();
+    tabela.addColumn('string', 'Categoria');
+    tabela.addColumn('number', 'Valor');
+    dados.forEach(function (d) { tabela.addRow([d.categoria, d.valor]); });
+
+    new google.visualization.PieChart($('grafico-pizza')).draw(tabela, {
+      pieHole: 0.45,
+      colors: dados.map(function (d) { return d.cor; }),
+      legend: { position: 'right', textStyle: { fontSize: 12 } },
+      chartArea: { width: '92%', height: '86%' },
+      height: 280
+    });
+  }
+
+  function desenharGraficoColunas(evolucao) {
+    if (!estado.chartsProntos || !evolucao) return;
+    var tabela = new google.visualization.DataTable();
+    tabela.addColumn('string', 'Mês');
+    tabela.addColumn('number', 'Receitas');
+    tabela.addColumn('number', 'Despesas');
+    evolucao.forEach(function (m) { tabela.addRow([m.rotulo, m.receitas, m.despesas]); });
+
+    new google.visualization.ColumnChart($('grafico-colunas')).draw(tabela, {
+      colors: ['#2e7d32', '#c62828'],
+      legend: { position: 'top' },
+      chartArea: { width: '85%', height: '72%' },
+      height: 280,
+      vAxis: { format: 'short' }
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Lançamentos
+  // ------------------------------------------------------------------
+
+  var buscaTimer = null;
+  function filtrarComAtraso() {
+    clearTimeout(buscaTimer);
+    buscaTimer = setTimeout(carregarTransacoes, 350);
+  }
+
+  function atualizarFiltroCategorias() {
+    var sel = $('filtro-categoria');
+    var valorAtual = sel.value;
+    sel.innerHTML = '<option value="">Todas as categorias</option>';
+    estado.categorias.forEach(function (c) {
+      if (!c.ativa) return;
+      sel.add(new Option((c.tipo === 'receita' ? '↑ ' : '↓ ') + c.nome, c.id));
+    });
+    sel.value = valorAtual;
+  }
+
+  function carregarTransacoes() {
+    var filtros = {
+      ano: $('filtro-ano').value,
+      mes: $('filtro-mes').value,
+      tipo: $('filtro-tipo').value,
+      categoriaId: $('filtro-categoria').value,
+      status: $('filtro-status').value,
+      busca: $('filtro-busca').value.trim()
+    };
+    gs('api_listarTransacoes', estado.token, filtros)
+      .then(function (lista) {
+        estado.transacoes = lista;
+        renderizarTransacoes();
+      })
+      .catch(tratarErro);
+  }
+
+  function renderizarTransacoes() {
+    var mapaCat = {};
+    estado.categorias.forEach(function (c) { mapaCat[c.id] = c; });
+
+    var tbody = $('lista-transacoes');
+    tbody.innerHTML = '';
+    var totalReceitas = 0, totalDespesas = 0;
+
+    estado.transacoes.forEach(function (t) {
+      if (t.tipo === 'receita') totalReceitas += t.valor; else totalDespesas += t.valor;
+      var cat = mapaCat[t.categoriaId];
+      var tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td>' + dataBR(t.data) + '</td>' +
+        '<td>' + escapar(t.descricao) + '</td>' +
+        '<td><span class="ponto-cor" style="background:' + escapar(cat ? cat.cor : '#9e9e9e') + '"></span>' +
+          escapar(cat ? cat.nome : 'Sem categoria') + '</td>' +
+        '<td>' + escapar(t.formaPagamento || '—') + '</td>' +
+        '<td><span class="selo clicavel ' + t.status + '" title="Clique para alternar" ' +
+          'onclick="alternarStatus(\'' + t.id + '\')">' + t.status + '</span></td>' +
+        '<td class="num ' + (t.tipo === 'receita' ? 'valor-positivo' : 'valor-negativo') + '">' +
+          (t.tipo === 'receita' ? '+' : '−') + ' ' + moeda(t.valor) + '</td>' +
+        '<td class="acoes">' +
+          '<button class="btn-mini" title="Editar" onclick="editarTransacao(\'' + t.id + '\')">✏️</button>' +
+          '<button class="btn-mini" title="Excluir" onclick="excluirTransacao(\'' + t.id + '\')">🗑️</button>' +
+        '</td>';
+      tbody.appendChild(tr);
+    });
+
+    $('transacoes-vazio').classList.toggle('oculto', estado.transacoes.length > 0);
+    $('totais-filtro').innerHTML =
+      estado.transacoes.length + ' lançamento(s) — ' +
+      'Receitas: <b class="valor-positivo">' + moeda(totalReceitas) + '</b> · ' +
+      'Despesas: <b class="valor-negativo">' + moeda(totalDespesas) + '</b> · ' +
+      'Saldo: <b>' + moeda(totalReceitas - totalDespesas) + '</b>';
+  }
+
+  function preencherCategoriasDoModal(tipo, selecionadaId) {
+    var sel = $('tr-categoria');
+    sel.innerHTML = '';
+    estado.categorias.forEach(function (c) {
+      if (c.tipo !== tipo) return;
+      if (!c.ativa && c.id !== selecionadaId) return;
+      sel.add(new Option(c.nome, c.id));
+    });
+    if (selecionadaId) sel.value = selecionadaId;
+  }
+
+  function aoTrocarTipoTransacao() {
+    var tipo = document.querySelector('input[name=tr-tipo]:checked').value;
+    preencherCategoriasDoModal(tipo, '');
+  }
+
+  function abrirModalTransacao() {
+    $('modal-transacao-titulo').textContent = 'Novo lançamento';
+    $('tr-id').value = '';
+    $('tr-descricao').value = '';
+    $('tr-valor').value = '';
+    $('tr-data').value = new Date().toISOString().substring(0, 10);
+    $('tr-pagamento').value = '';
+    $('tr-status').value = 'pago';
+    document.querySelector('input[name=tr-tipo][value=despesa]').checked = true;
+    preencherCategoriasDoModal('despesa', '');
+    $('modal-transacao').classList.remove('oculto');
+    setTimeout(function () { $('tr-descricao').focus(); }, 50);
+  }
+
+  function editarTransacao(id) {
+    var t = estado.transacoes.find(function (x) { return x.id === id; });
+    if (!t) return;
+    $('modal-transacao-titulo').textContent = 'Editar lançamento';
+    $('tr-id').value = t.id;
+    $('tr-descricao').value = t.descricao;
+    $('tr-valor').value = t.valor;
+    $('tr-data').value = t.data;
+    $('tr-pagamento').value = t.formaPagamento || '';
+    $('tr-status').value = t.status;
+    document.querySelector('input[name=tr-tipo][value=' + t.tipo + ']').checked = true;
+    preencherCategoriasDoModal(t.tipo, t.categoriaId);
+    $('modal-transacao').classList.remove('oculto');
+  }
+
+  function salvarTransacao(ev) {
+    ev.preventDefault();
+    var dados = {
+      id: $('tr-id').value || null,
+      data: $('tr-data').value,
+      tipo: document.querySelector('input[name=tr-tipo]:checked').value,
+      categoriaId: $('tr-categoria').value,
+      descricao: $('tr-descricao').value,
+      valor: parseFloat($('tr-valor').value),
+      formaPagamento: $('tr-pagamento').value,
+      status: $('tr-status').value
+    };
+    botaoOcupado('btn-salvar-transacao', true);
+    gs('api_salvarTransacao', estado.token, dados)
+      .then(function () {
+        botaoOcupado('btn-salvar-transacao', false);
+        fecharModal('modal-transacao');
+        avisar('Lançamento salvo com sucesso.');
+        if (estado.viewAtual === 'lancamentos') carregarTransacoes();
+        if (estado.viewAtual === 'dashboard') carregarDashboard();
+      })
+      .catch(function (err) {
+        botaoOcupado('btn-salvar-transacao', false);
+        tratarErro(err);
+      });
+  }
+
+  function excluirTransacao(id) {
+    if (!confirm('Excluir este lançamento? Esta ação não pode ser desfeita.')) return;
+    gs('api_excluirTransacao', estado.token, id)
+      .then(function () {
+        avisar('Lançamento excluído.');
+        carregarTransacoes();
+      })
+      .catch(tratarErro);
+  }
+
+  function alternarStatus(id) {
+    gs('api_alternarStatusTransacao', estado.token, id)
+      .then(carregarTransacoes)
+      .catch(tratarErro);
+  }
+
+  function exportarCSV() {
+    if (!estado.transacoes.length) { avisar('Não há lançamentos para exportar.', 'erro'); return; }
+    var mapaCat = {};
+    estado.categorias.forEach(function (c) { mapaCat[c.id] = c; });
+
+    var linhas = [['Data', 'Tipo', 'Categoria', 'Descrição', 'Valor', 'Forma de pagamento', 'Status']];
+    estado.transacoes.forEach(function (t) {
+      linhas.push([
+        dataBR(t.data),
+        t.tipo,
+        mapaCat[t.categoriaId] ? mapaCat[t.categoriaId].nome : 'Sem categoria',
+        t.descricao,
+        String(t.valor).replace('.', ','),
+        t.formaPagamento || '',
+        t.status
+      ]);
+    });
+    var csv = linhas.map(function (l) {
+      return l.map(function (c) { return '"' + String(c).replace(/"/g, '""') + '"'; }).join(';');
+    }).join('\r\n');
+
+    var blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'lancamentos.csv';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  // ------------------------------------------------------------------
+  // Categorias
+  // ------------------------------------------------------------------
+
+  function renderizarCategorias() {
+    ['receita', 'despesa'].forEach(function (tipo) {
+      var ul = $('lista-cat-' + tipo);
+      ul.innerHTML = '';
+      estado.categorias.filter(function (c) { return c.tipo === tipo; }).forEach(function (c) {
+        var li = document.createElement('li');
+        if (!c.ativa) li.className = 'cat-inativa';
+        li.innerHTML =
+          '<span class="ponto-cor" style="background:' + escapar(c.cor) + '"></span>' +
+          '<span class="nome-cat">' + escapar(c.nome) + '</span>' +
+          (c.ativa
+            ? '<button class="btn-mini" title="Editar" onclick="editarCategoria(\'' + c.id + '\')">✏️</button>' +
+              '<button class="btn-mini" title="Excluir" onclick="excluirCategoria(\'' + c.id + '\')">🗑️</button>'
+            : '<button class="btn-mini" title="Reativar" onclick="reativarCategoria(\'' + c.id + '\')">♻️</button>');
+        ul.appendChild(li);
+      });
+      if (!ul.children.length) ul.innerHTML = '<li class="vazio">Nenhuma categoria.</li>';
+    });
+  }
+
+  function abrirModalCategoria() {
+    $('modal-categoria-titulo').textContent = 'Nova categoria';
+    $('cat-id').value = '';
+    $('cat-nome').value = '';
+    $('cat-cor').value = '#607d8b';
+    document.querySelector('input[name=cat-tipo][value=despesa]').checked = true;
+    $('modal-categoria').classList.remove('oculto');
+    setTimeout(function () { $('cat-nome').focus(); }, 50);
+  }
+
+  function editarCategoria(id) {
+    var c = estado.categorias.find(function (x) { return x.id === id; });
+    if (!c) return;
+    $('modal-categoria-titulo').textContent = 'Editar categoria';
+    $('cat-id').value = c.id;
+    $('cat-nome').value = c.nome;
+    $('cat-cor').value = c.cor;
+    document.querySelector('input[name=cat-tipo][value=' + c.tipo + ']').checked = true;
+    $('modal-categoria').classList.remove('oculto');
+  }
+
+  function salvarCategoria(ev) {
+    ev.preventDefault();
+    var dados = {
+      id: $('cat-id').value || null,
+      nome: $('cat-nome').value,
+      tipo: document.querySelector('input[name=cat-tipo]:checked').value,
+      cor: $('cat-cor').value
+    };
+    botaoOcupado('btn-salvar-categoria', true);
+    gs('api_salvarCategoria', estado.token, dados)
+      .then(function (categorias) {
+        botaoOcupado('btn-salvar-categoria', false);
+        estado.categorias = categorias;
+        fecharModal('modal-categoria');
+        avisar('Categoria salva.');
+        renderizarCategorias();
+      })
+      .catch(function (err) {
+        botaoOcupado('btn-salvar-categoria', false);
+        tratarErro(err);
+      });
+  }
+
+  function excluirCategoria(id) {
+    if (!confirm('Excluir esta categoria? Se houver lançamentos, ela será apenas desativada.')) return;
+    gs('api_excluirCategoria', estado.token, id)
+      .then(function (categorias) {
+        estado.categorias = categorias;
+        avisar('Categoria removida.');
+        renderizarCategorias();
+      })
+      .catch(tratarErro);
+  }
+
+  function reativarCategoria(id) {
+    gs('api_reativarCategoria', estado.token, id)
+      .then(function (categorias) {
+        estado.categorias = categorias;
+        avisar('Categoria reativada.');
+        renderizarCategorias();
+      })
+      .catch(tratarErro);
+  }
+
+  // ------------------------------------------------------------------
+  // Relatório anual
+  // ------------------------------------------------------------------
+
+  function carregarRelatorio() {
+    gs('api_relatorioAnual', estado.token, $('rel-ano').value)
+      .then(renderizarRelatorio)
+      .catch(tratarErro);
+  }
+
+  function renderizarRelatorio(r) {
+    var tbody = $('rel-meses');
+    tbody.innerHTML = '';
+    r.meses.forEach(function (m) {
+      var tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td>' + MESES_NOMES[m.mes - 1] + '</td>' +
+        '<td class="num valor-positivo">' + moeda(m.receitas) + '</td>' +
+        '<td class="num valor-negativo">' + moeda(m.despesas) + '</td>' +
+        '<td class="num ' + (m.saldo >= 0 ? 'valor-positivo' : 'valor-negativo') + '">' + moeda(m.saldo) + '</td>';
+      tbody.appendChild(tr);
+    });
+
+    var tbodyCat = $('rel-categorias');
+    tbodyCat.innerHTML = '';
+    r.categorias.forEach(function (c) {
+      var tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td><span class="ponto-cor" style="background:' + escapar(c.cor) + '"></span>' + escapar(c.categoria) + '</td>' +
+        '<td>' + escapar(c.tipo) + '</td>' +
+        '<td class="num">' + moeda(c.total) + '</td>';
+      tbodyCat.appendChild(tr);
+    });
+    if (!r.categorias.length) {
+      tbodyCat.innerHTML = '<tr><td colspan="3" class="vazio">Nenhum lançamento neste ano.</td></tr>';
+    }
+
+    if (estado.chartsProntos) {
+      var tabela = new google.visualization.DataTable();
+      tabela.addColumn('string', 'Mês');
+      tabela.addColumn('number', 'Receitas');
+      tabela.addColumn('number', 'Despesas');
+      r.meses.forEach(function (m) {
+        tabela.addRow([('0' + m.mes).slice(-2), m.receitas, m.despesas]);
+      });
+      new google.visualization.ColumnChart($('grafico-anual')).draw(tabela, {
+        colors: ['#2e7d32', '#c62828'],
+        legend: { position: 'top' },
+        chartArea: { width: '88%', height: '72%' },
+        height: 340,
+        vAxis: { format: 'short' }
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Usuários (admin)
+  // ------------------------------------------------------------------
+
+  function carregarUsuarios() {
+    gs('api_listarUsuarios', estado.token)
+      .then(renderizarUsuarios)
+      .catch(tratarErro);
+  }
+
+  function renderizarUsuarios(usuarios) {
+    var tbody = $('lista-usuarios');
+    tbody.innerHTML = '';
+    usuarios.forEach(function (u) {
+      var souEu = u.email === estado.usuario.email;
+      var tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td>' + escapar(u.nome) + (souEu ? ' <small>(você)</small>' : '') + '</td>' +
+        '<td>' + escapar(u.email) + '</td>' +
+        '<td><span class="selo ' + u.perfil + '">' + u.perfil + '</span></td>' +
+        '<td><span class="selo ' + u.status + '">' + u.status + '</span></td>' +
+        '<td class="acoes">' +
+          (souEu ? '' :
+            '<button class="btn-mini" title="' + (u.status === 'ativo' ? 'Bloquear acesso' : 'Desbloquear acesso') + '" ' +
+              'onclick="alternarStatusUsuario(\'' + escapar(u.email) + '\',\'' + u.status + '\')">' +
+              (u.status === 'ativo' ? '🔒' : '🔓') + '</button>' +
+            '<button class="btn-mini" title="Alternar perfil admin/usuário" ' +
+              'onclick="alternarPerfilUsuario(\'' + escapar(u.email) + '\',\'' + u.perfil + '\')">🛡️</button>') +
+          '<button class="btn-mini" title="Redefinir senha" ' +
+            'onclick="abrirModalRedefinir(\'' + escapar(u.email) + '\',\'' + escapar(u.nome) + '\')">🔑</button>' +
+        '</td>';
+      tbody.appendChild(tr);
+    });
+  }
+
+  function abrirModalUsuario() {
+    $('usr-nome').value = '';
+    $('usr-email').value = '';
+    $('usr-senha').value = '';
+    $('usr-perfil').value = 'usuario';
+    $('modal-usuario').classList.remove('oculto');
+    setTimeout(function () { $('usr-nome').focus(); }, 50);
+  }
+
+  function salvarUsuario(ev) {
+    ev.preventDefault();
+    botaoOcupado('btn-salvar-usuario', true, 'Criando…');
+    gs('api_criarUsuario', estado.token, $('usr-nome').value, $('usr-email').value,
+      $('usr-senha').value, $('usr-perfil').value)
+      .then(function (usuarios) {
+        botaoOcupado('btn-salvar-usuario', false);
+        fecharModal('modal-usuario');
+        avisar('Usuário criado com sucesso.');
+        renderizarUsuarios(usuarios);
+      })
+      .catch(function (err) {
+        botaoOcupado('btn-salvar-usuario', false);
+        tratarErro(err);
+      });
+  }
+
+  function alternarStatusUsuario(email, statusAtual) {
+    var novoStatus = statusAtual === 'ativo' ? 'bloqueado' : 'ativo';
+    var confirmacao = novoStatus === 'bloqueado'
+      ? 'Bloquear o acesso de ' + email + '? O usuário não conseguirá mais entrar.'
+      : 'Desbloquear o acesso de ' + email + '?';
+    if (!confirm(confirmacao)) return;
+    gs('api_alterarStatusUsuario', estado.token, email, novoStatus)
+      .then(function (usuarios) {
+        avisar(novoStatus === 'bloqueado' ? 'Usuário bloqueado.' : 'Usuário desbloqueado.');
+        renderizarUsuarios(usuarios);
+      })
+      .catch(tratarErro);
+  }
+
+  function alternarPerfilUsuario(email, perfilAtual) {
+    var novoPerfil = perfilAtual === 'admin' ? 'usuario' : 'admin';
+    if (!confirm('Alterar o perfil de ' + email + ' para "' + novoPerfil + '"?')) return;
+    gs('api_alterarPerfilUsuario', estado.token, email, novoPerfil)
+      .then(function (usuarios) {
+        avisar('Perfil atualizado.');
+        renderizarUsuarios(usuarios);
+      })
+      .catch(tratarErro);
+  }
+
+  function abrirModalRedefinir(email, nome) {
+    $('red-email').value = email;
+    $('red-descricao').textContent = 'Defina uma senha temporária para ' + nome + ' (' + email + ').';
+    $('red-senha').value = '';
+    $('modal-redefinir').classList.remove('oculto');
+  }
+
+  function redefinirSenha(ev) {
+    ev.preventDefault();
+    botaoOcupado('btn-redefinir', true);
+    gs('api_redefinirSenhaUsuario', estado.token, $('red-email').value, $('red-senha').value)
+      .then(function () {
+        botaoOcupado('btn-redefinir', false);
+        fecharModal('modal-redefinir');
+        avisar('Senha redefinida. Informe a senha temporária ao usuário.');
+      })
+      .catch(function (err) {
+        botaoOcupado('btn-redefinir', false);
+        tratarErro(err);
+      });
+  }
+
+  // ------------------------------------------------------------------
+  // Minha conta
+  // ------------------------------------------------------------------
+
+  function alterarSenha(ev) {
+    ev.preventDefault();
+    if ($('conta-senha-nova').value !== $('conta-senha-nova2').value) {
+      avisar('A confirmação da nova senha não confere.', 'erro');
+      return;
+    }
+    gs('api_alterarSenha', estado.token, $('conta-senha-atual').value, $('conta-senha-nova').value)
+      .then(function () {
+        avisar('Senha alterada com sucesso.');
+        $('conta-senha-atual').value = '';
+        $('conta-senha-nova').value = '';
+        $('conta-senha-nova2').value = '';
+      })
+      .catch(tratarErro);
+  }
+
+  // ------------------------------------------------------------------
+  // Modais
+  // ------------------------------------------------------------------
+
+  function fecharModal(id) {
+    $(id).classList.add('oculto');
+  }
+
+  function fecharModalPorFundo(ev, id) {
+    if (ev.target === $(id)) fecharModal(id);
+  }
+</script>
